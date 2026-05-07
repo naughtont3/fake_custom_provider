@@ -216,10 +216,40 @@ def _generate_mock_text(max_tokens: int) -> str:
 
 
 def _is_litellm_legacy_custom_request(body: dict[str, Any]) -> bool:
+    # LiteLLM `provider=custom` does not send chat-style `messages`.
+    # It sends a legacy prompt contract:
+    # {
+    #   "model": "...",
+    #   "params": {
+    #     "prompt": ["..."],
+    #     "max_tokens": ...,
+    #     "temperature": ...,
+    #     "top_p": ...,
+    #     "top_k": ...
+    #   }
+    # }
+    #
+    # We support that shape here specifically so this fake provider can be used
+    # to test LiteLLM's legacy custom adapter, without changing the rest of the
+    # handler's native Nexus-style chat contract.
     return isinstance(body.get("params"), dict)
 
 
 def _make_litellm_legacy_custom_response(body: dict[str, Any]) -> dict[str, Any]:
+    # LiteLLM `provider=custom` expects a legacy response contract:
+    # {
+    #   "data": [
+    #     {
+    #       "prompt": "...",
+    #       "output": ["generated text"],
+    #       "params": {...}
+    #     }
+    #   ],
+    #   "message": "ok"
+    # }
+    #
+    # This is intentionally different from the native Nexus mock response
+    # returned by the chat-model path below.
     params = body.get("params", {})
     prompt_list = params.get("prompt") or [""]
     prompt_text = prompt_list[0] if prompt_list else ""
@@ -288,6 +318,8 @@ async def chat_completions(
     print(f"body={json.dumps(body, default=str)}")
 
     if _is_litellm_legacy_custom_request(body):
+        # Compatibility path for LiteLLM `provider=custom`.
+        # Native Nexus chat requests should continue through ChatRequest parsing.
         print("detected_litellm_legacy_custom_request=true")
         return _make_litellm_legacy_custom_response(body)
 
