@@ -1,0 +1,16 @@
+#general_settings:
+#  # Enable forwarding of general client headers (e.g., custom metadata)
+#  forward_client_headers_to_llm_api: true
+#
+#  # MANDATORY for BYOK: Enable forwarding of provider-specific auth headers
+#  # like 'x-api-key' or 'api-key'
+#  forward_llm_provider_auth_headers: true
+
+model_list:
+  - model_name: nexus-ultra-v1
+    litellm_params:
+      model: custom/nexus-ultra-v1
+      api_base: http://127.0.0.1:9000/v1/chat
+      custom_endpoint: true
+      headers:
+        X-Nexus-Key: "test-nexus-key"

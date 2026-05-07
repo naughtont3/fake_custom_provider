@@ -2,10 +2,15 @@
 all: help
 
 help:
-	-@echo "make build"
-	-@echo "make stop"
-	-@echo "make start"
-	-@echo "make test"
+	-@echo "Targets:"
+	-@echo ""
+	-@echo "  make build"
+	-@echo "  make stop"
+	-@echo "  make start"
+	-@echo "  make test"
+	-@echo ""
+	-@echo "  LITELLM_PORT=4567 make test2"
+	-@echo ""
 
 build:
 	docker build -t fake-provider:latest .
