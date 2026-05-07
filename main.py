@@ -215,15 +215,72 @@ def _generate_mock_text(max_tokens: int) -> str:
     return " ".join(words[:max_tokens])
 
 
+def _is_litellm_legacy_custom_request(body: dict[str, Any]) -> bool:
+    # LiteLLM `provider=custom` does not send chat-style `messages`.
+    # It sends a legacy prompt contract:
+    # {
+    #   "model": "...",
+    #   "params": {
+    #     "prompt": ["..."],
+    #     "max_tokens": ...,
+    #     "temperature": ...,
+    #     "top_p": ...,
+    #     "top_k": ...
+    #   }
+    # }
+    #
+    # We support that shape here specifically so this fake provider can be used
+    # to test LiteLLM's legacy custom adapter, without changing the rest of the
+    # handler's native Nexus-style chat contract.
+    return isinstance(body.get("params"), dict)
+
+
+def _make_litellm_legacy_custom_response(body: dict[str, Any]) -> dict[str, Any]:
+    # LiteLLM `provider=custom` expects a legacy response contract:
+    # {
+    #   "data": [
+    #     {
+    #       "prompt": "...",
+    #       "output": ["generated text"],
+    #       "params": {...}
+    #     }
+    #   ],
+    #   "message": "ok"
+    # }
+    #
+    # This is intentionally different from the native Nexus mock response
+    # returned by the chat-model path below.
+    params = body.get("params", {})
+    prompt_list = params.get("prompt") or [""]
+    prompt_text = prompt_list[0] if prompt_list else ""
+    max_tokens = params.get("max_tokens") or 1024
+    text = _generate_mock_text(max_tokens)
+    return {
+        "data": [
+            {
+                "prompt": prompt_text,
+                "output": [text],
+                "params": {
+                    "max_tokens": params.get("max_tokens"),
+                    "temperature": params.get("temperature"),
+                    "top_p": params.get("top_p"),
+                    "top_k": params.get("top_k"),
+                },
+            }
+        ],
+        "message": "ok",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Auth dependency
 # ---------------------------------------------------------------------------
 
-def _validate_auth(x_nexus_key: str | None) -> None:
-    if not x_nexus_key:
+def _validate_auth(nexus_key: str | None) -> None:
+    if not nexus_key or nexus_key != "test-nexus-key":
         raise HTTPException(
             status_code=401,
-            detail={"error": {"code": "auth_failed", "message": "Missing or invalid X-Nexus-Key"}},
+            detail={"error": {"code": "auth_failed", "message": "Missing or invalid X-Nexus-Key header"}},
         )
 
 
@@ -249,11 +306,22 @@ async def http_exception_handler(_request: Request, exc: HTTPException):
 @app.post("/v1/chat")
 async def chat_completions(
     request: Request,
-    x_nexus_key: str | None = Header(None, alias="X-Nexus-Key"),
+    x_nexus_key: str | None = Header(None),
 ):
     _validate_auth(x_nexus_key)
 
     body = await request.json()
+    print("=== /v1/chat inbound request ===")
+    print(f"method={request.method} path={request.url.path}")
+    print(f"x_nexus_key={x_nexus_key!r}")
+    print(f"headers={dict(request.headers)}")
+    print(f"body={json.dumps(body, default=str)}")
+
+    if _is_litellm_legacy_custom_request(body):
+        # Compatibility path for LiteLLM `provider=custom`.
+        # Native Nexus chat requests should continue through ChatRequest parsing.
+        print("detected_litellm_legacy_custom_request=true")
+        return _make_litellm_legacy_custom_response(body)
 
     for param in UNSUPPORTED_PARAMS:
         if param in body:
@@ -265,6 +333,7 @@ async def chat_completions(
     try:
         req = ChatRequest(**body)
     except Exception as e:
+        print(f"chat_request_validation_error={e}")
         raise HTTPException(
             status_code=400,
             detail={"error": {"code": "invalid_param", "message": str(e)}},
@@ -354,6 +423,24 @@ async def _stream_response(req: ChatRequest, input_tokens: int):
 # ---------------------------------------------------------------------------
 # Health check
 # ---------------------------------------------------------------------------
+
+@app.post("/v1/chat/completions")
+async def chat_completions_openai_compat(
+    request: Request,
+    x_nexus_key: str | None = Header(None),
+):
+    """OpenAI-compatible /v1/chat/completions endpoint (alias for /v1/chat)"""
+    return await chat_completions(request, x_nexus_key)
+
+
+@app.post("/chat/completions")
+async def chat_completions_no_prefix(
+    request: Request,
+    x_nexus_key: str | None = Header(None),
+):
+    """Support /chat/completions without /v1 prefix"""
+    return await chat_completions(request, x_nexus_key)
+
 
 @app.get("/health")
 async def health():
